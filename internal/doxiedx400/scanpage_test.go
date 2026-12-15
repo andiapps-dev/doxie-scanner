@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"image/draw"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,33 @@ func (b *buttonDevice) ReadInterrupt(ctx context.Context, p []byte) (int, error)
 		return 0, ctx.Err()
 	}
 	return copy(p, b.packet), nil
+}
+
+// A page at 300 dpi, blank but for dark rectangles.
+func page300(marks ...image.Rectangle) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, 2550, 3300))
+	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+	for _, m := range marks {
+		draw.Draw(img, m, image.Black, image.Point{}, draw.Src)
+	}
+	return img
+}
+
+func TestIsBlank_KeepsABackWithOnlyALittlePrint(t *testing.T) {
+	for name, c := range map[string]struct {
+		img   *image.NRGBA
+		blank bool
+	}{
+		"nothing on it":              {page300(), true},
+		"specks of dust":             {page300(image.Rect(400, 400, 406, 406), image.Rect(1500, 2000, 1506, 2006)), true},
+		"the start line and edges":   {page300(image.Rect(0, 0, 2550, 10), image.Rect(0, 0, 10, 3300), image.Rect(2540, 0, 2550, 3300)), true},
+		"a signature-sized stroke":   {page300(image.Rect(1500, 2900, 1900, 2906), image.Rect(1600, 2850, 1606, 2950), image.Rect(1700, 2860, 1790, 2868)), false},
+		"a short note in one corner": {page300(image.Rect(150, 150, 450, 170), image.Rect(150, 200, 450, 220)), false},
+	} {
+		if got := isBlank(c.img); got != c.blank {
+			t.Errorf("%s: blank=%v, want %v (densest square %.3f)", name, got, c.blank, densestSquare(c.img))
+		}
+	}
 }
 
 func TestWaitForButton(t *testing.T) {

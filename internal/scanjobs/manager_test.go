@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"io"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -444,3 +445,59 @@ func (e errTest) Error() string { return string(e) }
 func writeFile(path, contents string) error {
 	return os.WriteFile(path, []byte(contents), 0o644)
 }
+
+// The next sheet must be asked for without waiting for the last one to be
+// saved, or the real scanner gives up on it.
+func TestManager_Run_FeedsTheNextSheetWhileSavingTheLast(t *testing.T) {
+	original := pngEncode
+	defer func() { pngEncode = original }()
+	release := make(chan struct{})
+	pngEncode = func(w io.Writer, img image.Image) error {
+		<-release
+		return original(w, img)
+	}
+
+	sheet := driver.Page{Front: testImage(4, 4, color.NRGBA{R: 255, A: 255})}
+	sess := &countingSession{fakeSession: fakeSession{pages: []driver.Page{sheet, sheet, sheet}}}
+	m, store := newTestManager(t, &fakeDriver{})
+	m.drv = &sessionDriver{sess}
+
+	id, err := m.StartScan(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for sess.scanned.Load() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of 3 sheets fed while the first was still being saved", sess.scanned.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+	waitForJobDone(t, m)
+
+	meta, err := store.LoadMeta(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != storage.StatusCompleted || len(meta.Pages) != 3 || meta.Pages[2].Index != 3 {
+		t.Errorf("got status %v with pages %+v", meta.Status, meta.Pages)
+	}
+}
+
+type countingSession struct {
+	fakeSession
+	scanned atomic.Int32
+}
+
+func (s *countingSession) ScanPage(ctx context.Context, opts driver.ScanOptions) (driver.Page, error) {
+	p, err := s.fakeSession.ScanPage(ctx, opts)
+	s.scanned.Add(1)
+	return p, err
+}
+
+type sessionDriver struct{ sess driver.Session }
+
+func (d *sessionDriver) Info() driver.Info                            { return driver.Info{Name: "fake"} }
+func (d *sessionDriver) Detect(context.Context) error                 { return nil }
+func (d *sessionDriver) Open(context.Context) (driver.Session, error) { return d.sess, nil }

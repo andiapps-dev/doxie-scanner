@@ -5,6 +5,20 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/) — tags look
 like `v1.2.0`, and each one gets its own section below.
 
+## [Unreleased]
+
+### Fixed
+
+- **A two-sided scan no longer throws away a back with only a little on it.** A
+  few lines of text or a signature cover less than the 2% that counted as
+  blank, so the page was dropped and could not be recovered. A back is now
+  dropped only if no half-inch square of it has print either. The other side of
+  this is that a back with punch holes or a mark on it is now kept.
+- **Saving no longer holds up the next sheet of a stack.** Pages are written
+  while the next sheet feeds. The scanner gives up on a sheet, leaving it stuck,
+  if it is not asked for within a few seconds, which large pages and network
+  storage could reach.
+
 ## [1.3.0] - 2026-11-19
 
 ### Added

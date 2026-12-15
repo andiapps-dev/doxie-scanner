@@ -67,7 +67,8 @@ sheets feed back to back. The old driver is in the git history.
   are the duplex sheet's front and back, 3 is the simplex sheet — pages
   are numbered by image, not by physical sheet
 - Automatic blank-back detection for duplex scans: a blank back simply
-  doesn't become a page, rather than producing an empty one to delete later
+  doesn't become a page, rather than producing an empty one to delete later.
+  It errs towards keeping a side, so a signature or a short note survives
 - Click any page to open it in a full-size viewer with rotate (left/right
   90° — click repeatedly for 180°/270°), crop, export, delete, and OCR
   actions all in one place. Scanner problems come back in plain words:

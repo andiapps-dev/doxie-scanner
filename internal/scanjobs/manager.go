@@ -147,13 +147,19 @@ func (m *Manager) run(ctx context.Context, id string, duplex bool, meta storage.
 	closeSession := sync.OnceFunc(func() { _ = sess.Close() })
 	defer closeSession()
 
-	nextIndex, sheets := 0, 0
-	for {
+	// Sheets are saved off the feed loop. The scanner starts pulling in the
+	// next sheet as soon as one ends and gives up, leaving it stuck, if it
+	// isn't asked for within a few seconds; encoding a sheet's pages takes
+	// long enough to do that.
+	saver := m.startSaver(id, &meta)
+	sheets := 0
+	var scanErr error
+	for saver.err() == nil {
 		m.setStage(id, StageChecking, 0, 0)
 		hasNext, err := sess.HasNextPage(ctx)
 		if err != nil {
-			m.finish(id, &meta, err)
-			return
+			scanErr = err
+			break
 		}
 		if !hasNext {
 			break
@@ -163,42 +169,22 @@ func (m *Manager) run(ctx context.Context, id string, duplex bool, meta storage.
 		m.setStage(id, StageScanning, sheets, 0)
 		sheet, err := sess.ScanPage(ctx, driver.ScanOptions{Duplex: duplex})
 		if err != nil {
-			m.finish(id, &meta, err)
-			return
+			scanErr = err
+			break
 		}
+		saver.sheets <- sheet
+	}
+
+	// The sheets already scanned are saved whatever stopped the feed.
+	if sheets > 0 {
 		m.setStage(id, StageSaving, sheets, 0)
-
-		// Each side of a physical sheet becomes its own independent page,
-		// with its own sequential number — a duplex sheet yields two
-		// pages (e.g. 1 and 2), not one page with an attached back image.
-		// A blank detected back (sheet.Back == nil) simply doesn't
-		// produce a second page.
-		nextIndex++
-		frontMeta, err := m.saveImage(id, nextIndex, sheet.Front)
-		if err != nil {
-			m.finish(id, &meta, err)
-			return
-		}
-		meta.Pages = append(meta.Pages, frontMeta)
-
-		if sheet.Back != nil {
-			nextIndex++
-			backMeta, err := m.saveImage(id, nextIndex, sheet.Back)
-			if err != nil {
-				m.finish(id, &meta, err)
-				return
-			}
-			meta.Pages = append(meta.Pages, backMeta)
-		}
-
-		meta.PageCount = len(meta.Pages)
-		_ = m.store.SaveMeta(meta) // best-effort progress checkpoint; final save happens at completion regardless
-
-		m.mu.Lock()
-		if m.running != nil && m.running.ID == id {
-			m.running.PagesScanned = len(meta.Pages)
-		}
-		m.mu.Unlock()
+	}
+	if err := saver.wait(); err != nil {
+		scanErr = err
+	}
+	if scanErr != nil {
+		m.finish(id, &meta, scanErr)
+		return
 	}
 
 	m.setStage(id, StageReleasing, 0, 0)
@@ -390,4 +376,79 @@ func encodePNG(img image.Image) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// saverQueue is how many scanned sheets may wait to be saved before the feed
+// waits for the disk. It bounds memory: a decoded duplex sheet is about 65 MB.
+const saverQueue = 4
+
+// sheetSaver stores scanned sheets in the order given, on its own goroutine.
+// meta belongs to it until wait returns.
+type sheetSaver struct {
+	sheets chan driver.Page
+	done   chan struct{}
+
+	mu     sync.Mutex
+	failed error
+}
+
+func (m *Manager) startSaver(id string, meta *storage.JobMeta) *sheetSaver {
+	s := &sheetSaver{sheets: make(chan driver.Page, saverQueue), done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		for sheet := range s.sheets {
+			// After a failure the queue is only drained, so the feed
+			// loop is never left blocked on a full one.
+			if s.err() != nil {
+				continue
+			}
+			if err := m.saveSheet(id, meta, sheet); err != nil {
+				s.mu.Lock()
+				s.failed = err
+				s.mu.Unlock()
+			}
+		}
+	}()
+	return s
+}
+
+func (s *sheetSaver) err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failed
+}
+
+// wait saves what is still queued and returns the first failure. No more
+// sheets may be sent after it.
+func (s *sheetSaver) wait() error {
+	close(s.sheets)
+	<-s.done
+	return s.err()
+}
+
+// saveSheet stores one sheet's sides and checkpoints meta. Each side becomes
+// its own page with its own sequential number, so a duplex sheet yields two
+// pages; a blank back (sheet.Back == nil) simply yields one.
+func (m *Manager) saveSheet(id string, meta *storage.JobMeta, sheet driver.Page) error {
+	sides := []image.Image{sheet.Front}
+	if sheet.Back != nil {
+		sides = append(sides, sheet.Back)
+	}
+	for _, side := range sides {
+		page, err := m.saveImage(id, len(meta.Pages)+1, side)
+		if err != nil {
+			return err
+		}
+		meta.Pages = append(meta.Pages, page)
+	}
+
+	meta.PageCount = len(meta.Pages)
+	_ = m.store.SaveMeta(*meta) // best-effort progress checkpoint; final save happens at completion regardless
+
+	m.mu.Lock()
+	if m.running != nil && m.running.ID == id {
+		m.running.PagesScanned = len(meta.Pages)
+	}
+	m.mu.Unlock()
+	return nil
 }

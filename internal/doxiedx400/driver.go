@@ -264,32 +264,77 @@ func decode(sd side) (*image.NRGBA, error) {
 	return out, nil
 }
 
-// A back is blank when under 2% of its pixels are darker than a mean gray
-// of 180. Measured on real scans: genuine blank backs (show-through and
-// shading only) had 0.3% to 1.2% dark, printed pages 5% or more. A faint
-// printed back could land in between and be dropped; that is the accepted
-// trade-off.
+// A back is blank only when both of these hold: little of the whole side is
+// darker than paper, and no half-inch square of it has print. The first
+// alone threw away real content: a few lines of text or a signature darken
+// far less than 2% of a page (8 lines of 11 pt is 1.5%). A dropped back is
+// not saved, so both lean towards keeping a side. Genuine blank backs
+// (show-through and shading) measure well under both.
 const (
 	blankDarkThreshold        = 180
 	blankInkFractionThreshold = 0.02
+	blankSquareThreshold      = 0.03
+
+	scanWidthInches = 8.5 // the DX400 always reads this much across
+	inkCellInches   = 0.25
+	// Left out of the square search, where the scanner's start line and the
+	// shadows along the sheet's edges would pass for print.
+	inkMarginInches = 0.25
 )
 
 func isBlank(img *image.NRGBA) bool {
-	total := img.Bounds().Dx() * img.Bounds().Dy()
-	if total == 0 {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	if w*h == 0 {
 		return true
 	}
 	dark := 0
-	for y := 0; y < img.Bounds().Dy(); y++ {
-		row := img.Pix[y*img.Stride:]
-		for x := 0; x < img.Bounds().Dx(); x++ {
-			o := x * 4
-			if (float64(row[o])+float64(row[o+1])+float64(row[o+2]))/3.0 < blankDarkThreshold {
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if isDark(img, x, y) {
 				dark++
 			}
 		}
 	}
-	return float64(dark)/float64(total) < blankInkFractionThreshold
+	return float64(dark)/float64(w*h) < blankInkFractionThreshold &&
+		densestSquare(img) < blankSquareThreshold
+}
+
+func isDark(img *image.NRGBA, x, y int) bool {
+	o := y*img.Stride + x*4
+	return int(img.Pix[o])+int(img.Pix[o+1])+int(img.Pix[o+2]) < 3*blankDarkThreshold
+}
+
+// densestSquare is the dark share of the most printed half-inch square inside
+// the margin. The square is two by two cells and slides a cell at a time, so
+// print straddling a cell boundary still falls inside one. A scan too small to
+// hold a square reports 0 and is judged on the whole side alone.
+func densestSquare(img *image.NRGBA) float64 {
+	inch := float64(img.Bounds().Dx()) / scanWidthInches
+	cell, margin := int(inkCellInches*inch), int(inkMarginInches*inch)
+	if cell < 1 {
+		return 0
+	}
+	cols := (img.Bounds().Dx() - 2*margin) / cell
+	rows := (img.Bounds().Dy() - 2*margin) / cell
+	if cols < 2 || rows < 2 {
+		return 0
+	}
+	counts := make([]int, cols*rows)
+	for y := 0; y < rows*cell; y++ {
+		for x := 0; x < cols*cell; x++ {
+			if isDark(img, margin+x, margin+y) {
+				counts[(y/cell)*cols+x/cell]++
+			}
+		}
+	}
+	most := 0
+	for r := 0; r+1 < rows; r++ {
+		for c := 0; c+1 < cols; c++ {
+			i := r*cols + c
+			most = max(most, counts[i]+counts[i+1]+counts[i+cols]+counts[i+cols+1])
+		}
+	}
+	return float64(most) / float64(4*cell*cell)
 }
 
 // WaitForButton listens on the interrupt pipe, where a press arrives as
