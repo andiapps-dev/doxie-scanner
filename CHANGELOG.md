@@ -19,6 +19,10 @@ like `v1.2.0`, and each one gets its own section below.
   if it is not asked for within a few seconds, which large pages and network
   storage could reach.
 
+### Changed
+
+- Updated `golang.org/x/image` to 0.49.0 and the base image to Alpine 3.25.
+
 ## [1.3.0] - 2026-11-19
 
 ### Added
