@@ -5,6 +5,20 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/) — tags look
 like `v1.2.0`, and each one gets its own section below.
 
+## [Unreleased]
+
+### Security
+
+- **The page store now refuses a file name that is not a plain name.** Page
+  files, and the job folders they sit in, were joined into paths after the job
+  id was checked but with the file name taken as given. The names come from a
+  job's own `meta.json`, never from a request, so nothing could reach this
+  before, but a damaged or hand-edited `meta.json`, or a later change that took
+  a name from a request, could have read, written or deleted outside the
+  job's folder. A name with a slash, `..` or nothing in it is now an error, and
+  the page then reads as not found. This also answers three GitHub code
+  scanning alerts (`go/path-injection`) on the store.
+
 ## [1.3.1] - 2026-12-20
 
 ### Fixed

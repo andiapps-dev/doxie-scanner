@@ -18,7 +18,11 @@ func (s *Server) handleExtractText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := s.store.PageFilePath(jobID, filename)
+	path, err := s.store.PageFilePath(jobID, filename)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "page not found")
+		return
+	}
 	text, err := ocr.ExtractText(path, s.ocrLang)
 	if err != nil {
 		if errors.Is(err, ocr.ErrToolNotAvailable) {

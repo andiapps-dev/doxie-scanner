@@ -65,7 +65,7 @@ func TestThumb_ComesFromTheCacheTheSecondTime(t *testing.T) {
 
 	// Break the page file's contents without changing its size or time: if the
 	// thumbnail were made again from it, the request would fail.
-	path := store.PageFilePath("j", "page-001.png")
+	path, _ := store.PageFilePath("j", "page-001.png")
 	info, _ := os.Stat(path)
 	bad := bytes.Repeat([]byte{0}, int(info.Size()))
 	_ = os.WriteFile(path, bad, 0o644)
@@ -85,7 +85,8 @@ func TestThumb_AnEditedPageGetsANewThumbnailAndTheOldOneGoes(t *testing.T) {
 
 	_ = store.SavePageFile("j", "page-001.png", testPNGBytes(t, 600, 800, color.NRGBA{0, 0, 250, 255}))
 	later := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(store.PageFilePath("j", "page-001.png"), later, later)
+	editedPath, _ := store.PageFilePath("j", "page-001.png")
+	_ = os.Chtimes(editedPath, later, later)
 	blue := getThumb(srv, "j", 1)
 
 	img, _ := jpeg.Decode(bytes.NewReader(blue.Body.Bytes()))
@@ -141,5 +142,25 @@ func TestDeletingAPageClearsTheThumbnailsSoNoneIsLeftOnAShiftedFile(t *testing.T
 	img, _ := jpeg.Decode(bytes.NewReader(getThumb(srv, "j", 1).Body.Bytes()))
 	if _, _, b, _ := img.At(10, 10).RGBA(); b>>8 < 180 {
 		t.Error("the renumbered page shows the wrong thumbnail")
+	}
+}
+
+// A page whose stored file name points outside the job's pages folder (a
+// hand-edited or damaged meta.json) must not be read, thumbnailed or put
+// through OCR: the store refuses the name and the page reads as not found.
+func TestPageEndpoints_RefuseAStoredFileNameThatLeavesThePagesFolder(t *testing.T) {
+	srv, store := newTestServer(t, &fakeDriver{info: driver.Info{Name: "d"}})
+	seedJob(t, store, "j", []storage.PageMeta{{Index: 1, File: "../../outside.png"}})
+	outside := filepath.Join(store.Root(), "jobs", "outside.png") // where "../../outside.png" lands from jobs/j/pages
+	if err := os.WriteFile(outside, testPNGBytes(t, 60, 80, color.NRGBA{250, 0, 0, 255}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, suffix := range []string{"/thumb", "/ocr", "/export", ""} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scans/j/pages/1"+suffix, nil))
+		if rec.Code == http.StatusOK {
+			t.Errorf("GET /pages/1%s served a file outside the pages folder (status %d)", suffix, rec.Code)
+		}
 	}
 }

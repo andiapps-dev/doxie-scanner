@@ -35,12 +35,40 @@ func (s *Store) Root() string { return s.root }
 // must never get that far.
 var ErrInvalidID = errors.New("storage: invalid job id")
 
-func validJobID(id string) bool {
-	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\\x00")
+func validJobID(id string) bool { return plainName(id) }
+
+// ErrInvalidName is returned for a page file name that isn't a single plain
+// file name. Page file names come from a job's stored metadata today, but
+// each one is joined into a filesystem path, so the store refuses any with
+// a separator or ".." in it rather than relying on every caller to have
+// checked.
+var ErrInvalidName = errors.New("storage: invalid file name")
+
+// plainName reports whether name is one plain path element: not empty, not
+// "." or "..", and with no separator or NUL byte in it.
+func plainName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
-func (s *Store) jobsDir() string         { return filepath.Join(s.root, "jobs") }
-func (s *Store) jobDir(id string) string { return filepath.Join(s.jobsDir(), id) }
+// pagePath is the path of one page file of a job. It refuses an id or a
+// name that isn't a plain path element, and keeps only the final element
+// of each, so the result is always inside that job's pages folder.
+func (s *Store) pagePath(jobID, filename string) (string, error) {
+	if !validJobID(jobID) {
+		return "", ErrInvalidID
+	}
+	if !plainName(filename) {
+		return "", ErrInvalidName
+	}
+	return filepath.Join(s.pagesDir(jobID), filepath.Base(filename)), nil
+}
+
+func (s *Store) jobsDir() string { return filepath.Join(s.root, "jobs") }
+
+// jobDir is the folder of one job. Callers check the id with validJobID
+// first; filepath.Base keeps only its last element as a second guard, so a
+// job folder can never resolve outside the jobs folder.
+func (s *Store) jobDir(id string) string { return filepath.Join(s.jobsDir(), filepath.Base(id)) }
 func (s *Store) pagesDir(id string) string {
 	return filepath.Join(s.jobDir(id), "pages")
 }
@@ -137,10 +165,10 @@ func (s *Store) ListJobs() ([]JobMeta, error) {
 
 // SavePageFile writes one page image file (front or back) for a job.
 func (s *Store) SavePageFile(jobID, filename string, data []byte) error {
-	if !validJobID(jobID) {
-		return ErrInvalidID
+	path, err := s.pagePath(jobID, filename)
+	if err != nil {
+		return err
 	}
-	path := filepath.Join(s.pagesDir(jobID), filename)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("storage: write page file %q for job %q: %w", filename, jobID, err)
 	}
@@ -149,10 +177,10 @@ func (s *Store) SavePageFile(jobID, filename string, data []byte) error {
 
 // LoadPageFile reads one page image file for a job.
 func (s *Store) LoadPageFile(jobID, filename string) ([]byte, error) {
-	if !validJobID(jobID) {
-		return nil, ErrInvalidID
+	path, err := s.pagePath(jobID, filename)
+	if err != nil {
+		return nil, err
 	}
-	path := filepath.Join(s.pagesDir(jobID), filename)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("storage: read page file %q for job %q: %w", filename, jobID, err)
@@ -163,21 +191,25 @@ func (s *Store) LoadPageFile(jobID, filename string) ([]byte, error) {
 // PageFilePath returns the absolute on-disk path of one page image file
 // for a job, for callers that need to hand a real path to an external
 // tool (e.g. internal/ocr, which shells out to unpaper/tesseract)
-// instead of reading the file's bytes into memory themselves. The caller
-// must already have loaded the job (LoadMeta), which is what vets its id.
-func (s *Store) PageFilePath(jobID, filename string) string {
-	return filepath.Join(s.pagesDir(jobID), filename)
+// instead of reading the file's bytes into memory themselves. It returns
+// ErrInvalidID or ErrInvalidName rather than a path that could point
+// outside the job's pages folder.
+func (s *Store) PageFilePath(jobID, filename string) (string, error) {
+	return s.pagePath(jobID, filename)
 }
 
 // RenamePageFile renames a page image file within a job (e.g. when pages
 // are renumbered after a deletion). A cheap metadata-only operation
 // since it never touches the file's contents.
 func (s *Store) RenamePageFile(jobID, oldFilename, newFilename string) error {
-	if !validJobID(jobID) {
-		return ErrInvalidID
+	oldPath, err := s.pagePath(jobID, oldFilename)
+	if err != nil {
+		return err
 	}
-	oldPath := filepath.Join(s.pagesDir(jobID), oldFilename)
-	newPath := filepath.Join(s.pagesDir(jobID), newFilename)
+	newPath, err := s.pagePath(jobID, newFilename)
+	if err != nil {
+		return err
+	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		return fmt.Errorf("storage: rename page file %q to %q for job %q: %w", oldFilename, newFilename, jobID, err)
 	}
@@ -186,10 +218,10 @@ func (s *Store) RenamePageFile(jobID, oldFilename, newFilename string) error {
 
 // DeletePageFile removes one page image file for a job.
 func (s *Store) DeletePageFile(jobID, filename string) error {
-	if !validJobID(jobID) {
-		return ErrInvalidID
+	path, err := s.pagePath(jobID, filename)
+	if err != nil {
+		return err
 	}
-	path := filepath.Join(s.pagesDir(jobID), filename)
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("storage: delete page file %q for job %q: %w", filename, jobID, err)
 	}

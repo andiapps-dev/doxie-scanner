@@ -134,7 +134,11 @@ func TestAutoCrop_LeavesAPageAloneIfItsOriginalCannotBeKept(t *testing.T) {
 		t.Skip("file permissions don't bind root")
 	}
 	store, meta, card := cropJob(t)
-	dir := filepath.Dir(store.PageFilePath("j", "x"))
+	pagePath, err := store.PageFilePath("j", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(pagePath)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}

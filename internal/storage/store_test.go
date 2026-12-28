@@ -262,7 +262,10 @@ func TestStore_PageFilePath(t *testing.T) {
 		t.Fatalf("SavePageFile: %v", err)
 	}
 
-	path := s.PageFilePath("job1", "page-001.png")
+	path, err := s.PageFilePath("job1", "page-001.png")
+	if err != nil {
+		t.Fatalf("PageFilePath: %v", err)
+	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("expected PageFilePath to return a real, readable path: %v", err)
@@ -476,5 +479,65 @@ func TestStore_SaveThumbReportsAFolderItCannotMake(t *testing.T) {
 func TestOriginalFilename(t *testing.T) {
 	if got := OriginalFilename(7); got != "page-007.orig.png" {
 		t.Errorf("OriginalFilename(7) = %q", got)
+	}
+}
+
+// A page file name is joined into a path, so the store refuses one that is not
+// a single plain name, whatever the caller did before.
+func TestStore_PageFileNamesMustBePlain(t *testing.T) {
+	s := New(t.TempDir())
+	if err := s.CreateJob(JobMeta{ID: "job1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateJob(JobMeta{ID: "job2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePageFile("job2", "secret.png", []byte("other job")); err != nil {
+		t.Fatal(err)
+	}
+	// A file one level up that a path trick would reach.
+	if err := os.WriteFile(filepath.Join(s.Root(), "jobs", "outside.txt"), []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"", ".", "..", "../outside.txt", "../../jobs/outside.txt", "../../job2/pages/secret.png", "a/b.png", `a\b.png`, "x\x00.png", "/etc/passwd"} {
+		if _, err := s.LoadPageFile("job1", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("LoadPageFile(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := s.SavePageFile("job1", name, []byte("x")); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("SavePageFile(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := s.DeletePageFile("job1", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("DeletePageFile(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := s.RenamePageFile("job1", name, "ok.png"); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("RenamePageFile(%q, ok) = %v, want ErrInvalidName", name, err)
+		}
+		if err := s.RenamePageFile("job1", "ok.png", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("RenamePageFile(ok, %q) = %v, want ErrInvalidName", name, err)
+		}
+		if _, err := s.PageFilePath("job1", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("PageFilePath(%q) = %v, want ErrInvalidName", name, err)
+		}
+	}
+	if _, err := s.PageFilePath("../job2", "page-001.png"); !errors.Is(err, ErrInvalidID) {
+		t.Errorf("PageFilePath with a bad id = %v, want ErrInvalidID", err)
+	}
+
+	// Nothing outside job1's pages folder was touched.
+	if b, err := os.ReadFile(filepath.Join(s.Root(), "jobs", "outside.txt")); err != nil || string(b) != "outside" {
+		t.Errorf("a file outside the job was changed: %q, %v", b, err)
+	}
+	if b, err := s.LoadPageFile("job2", "secret.png"); err != nil || string(b) != "other job" {
+		t.Errorf("another job's file was changed: %q, %v", b, err)
+	}
+	// And the ordinary names still work, including the ones the scanner makes.
+	for _, name := range []string{"page-001.png", "page-002.orig.png"} {
+		if err := s.SavePageFile("job1", name, []byte("ok")); err != nil {
+			t.Errorf("SavePageFile(%q): %v", name, err)
+		}
+		if _, err := s.LoadPageFile("job1", name); err != nil {
+			t.Errorf("LoadPageFile(%q): %v", name, err)
+		}
 	}
 }

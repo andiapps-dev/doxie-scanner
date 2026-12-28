@@ -33,7 +33,12 @@ func (s *Server) handleGetThumb(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	info, err := os.Stat(s.store.PageFilePath(jobID, filename))
+	pagePath, err := s.store.PageFilePath(jobID, filename)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "page not found")
+		return
+	}
+	info, err := os.Stat(pagePath)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "page not found")
 		return
