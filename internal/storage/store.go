@@ -45,9 +45,11 @@ func validJobID(id string) bool { return plainName(id) }
 var ErrInvalidName = errors.New("storage: invalid file name")
 
 // plainName reports whether name is one plain path element: not empty, not
-// "." or "..", and with no separator or NUL byte in it.
+// ".", local to the folder it is joined to, and with no separator or NUL byte
+// in it. filepath.IsLocal is what refuses "..", and is also the form of check
+// the code scanner recognises.
 func plainName(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+	return filepath.IsLocal(name) && name != "." && !strings.ContainsAny(name, "/\\\x00")
 }
 
 // pagePath is the path of one page file of a job. It refuses an id or a
